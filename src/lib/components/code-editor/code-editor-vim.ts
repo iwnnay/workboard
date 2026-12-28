@@ -53,7 +53,14 @@ const writeQuitCommand = (adapter: CodeMirrorV) => {
 	});
 };
 
-const cycleCommand = (direction: 'next' | 'previous') => (adapter: CodeMirrorV) => {
+const editCommand = (adapter: CodeMirrorV) => {
+	const binding = bindingOf(adapter);
+	if (binding) {
+		binding.callbacks().reload?.(binding.key);
+	}
+};
+
+const cycleCommand =(direction: 'next' | 'previous') => (adapter: CodeMirrorV) => {
 	bindingOf(adapter)?.callbacks().cycleTab?.(direction);
 };
 
@@ -80,6 +87,7 @@ export const installVimIntegration = () => {
 	Vim.defineEx('write', 'w', writeCommand);
 	Vim.defineEx('quit', 'q', quitCommand);
 	Vim.defineEx('wq', 'wq', writeQuitCommand);
+	Vim.defineEx('edit', 'e', editCommand);
 	Vim.defineEx('bnext', 'bn', cycleCommand('next'));
 	Vim.defineEx('bprevious', 'bp', cycleCommand('previous'));
 	Vim.defineEx('split', 'sp', windowCommand('split', true));

@@ -132,6 +132,7 @@
 		save: (key) => workspace.saveFile(key),
 		dirtyChanged: (key, dirty) => workspace.setDirty(key, dirty),
 		requestClose: (key, options) => requestCloseFromVim(key, options.force),
+		reload: (key) => void workspace.reloadFromDisk(key),
 		cycleTab: (direction) => workspace.cycleTab(paneId, direction),
 		cursorMoved: (key, location) => workspace.noteCursor(paneId, key, location),
 		documentChanged: (key, changes) => workspace.mirrorChanges(paneId, key, changes),

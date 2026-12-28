@@ -47,6 +47,7 @@ export const windowCommandKeys: Readonly<Record<string, WindowCommand>> = {
 export type CodeEditorCallbacks = {
 	save?: (key: string) => Promise<boolean>;
 	requestClose?: (key: string, options: { force: boolean }) => void;
+	reload?: (key: string) => void;
 	dirtyChanged?: (key: string, dirty: boolean) => void;
 	cursorMoved?: (key: string, location: EditorLocation) => void;
 	documentChanged?: (key: string, changes: ChangeSet) => void;

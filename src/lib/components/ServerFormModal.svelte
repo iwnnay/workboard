@@ -22,7 +22,8 @@
 	const SERVER_TYPE_OPTIONS: { value: ServerType; label: string }[] = [
 		{ value: 'python', label: 'Python (uv run start_server)' },
 		{ value: 'node', label: 'Svelte / NPM (npm run dev)' },
-		{ value: 'yarn', label: 'Svelte / Yarn (yarn dev)' }
+		{ value: 'yarn', label: 'Svelte / Yarn (yarn dev)' },
+		{ value: 'custom', label: 'Custom (your own start command)' }
 	];
 
 	const initial = untrack(() => server);
@@ -30,6 +31,7 @@
 	let alias = $state(initial?.alias ?? '');
 	let directory = $state(initial?.directory ?? '');
 	let serverType = $state<ServerType>(initial?.serverType ?? 'node');
+	let customCommand = $state(initial?.startCommand ?? '');
 	let portText = $state(
 		initial?.port === null || initial?.port === undefined ? '' : String(initial.port)
 	);
@@ -74,8 +76,13 @@
 		return isValidPort(port) ? port : null;
 	});
 
+	const isCustom = $derived(serverType === 'custom');
+	const missingCustomCommand = $derived(isCustom && !customCommand.trim());
+
 	const startCommandPreview = $derived(
-		draftPort === null ? '' : describeStartCommand(serverType, draftPort)
+		draftPort === null || missingCustomCommand
+			? ''
+			: describeStartCommand(serverType, draftPort, customCommand)
 	);
 
 	async function applyDetection(pickedDirectory: string) {
@@ -95,7 +102,7 @@
 			if (!alias || !isEditing) {
 				alias = detection.alias;
 			}
-			if (detection.serverType && !isEditing) {
+			if (detection.serverType && !isEditing && !isCustom) {
 				serverType = detection.serverType;
 			}
 			if (detection.docker) {
@@ -132,6 +139,7 @@
 			alias: alias.trim(),
 			directory: directory.trim(),
 			serverType,
+			startCommand: isCustom ? customCommand.trim() : '',
 			port,
 			docker,
 			dockerCommand: dockerCommand.trim()
@@ -141,6 +149,10 @@
 	async function save() {
 		if (!directory.trim()) {
 			errorMessage = 'Pick a project directory before saving.';
+			return;
+		}
+		if (missingCustomCommand) {
+			errorMessage = 'Enter the command that starts this server.';
 			return;
 		}
 		if (draftPort === null) {
@@ -289,8 +301,25 @@
 				{/if}
 			</div>
 
+			{#if isCustom}
+				<div class="field">
+					<label class="field-label" for="server-start-command">Start command</label>
+					<input
+						id="server-start-command"
+						class="input mono"
+						bind:value={customCommand}
+						placeholder="bun run dev"
+						spellcheck="false"
+						required
+					/>
+					<span class="hint"
+						>Runs in the project directory with <code>PORT</code> set to the port above.</span
+					>
+				</div>
+			{/if}
+
 			<div class="field">
-				<span class="field-label">Start command</span>
+				<span class="field-label">{isCustom ? 'Runs as' : 'Start command'}</span>
 				<code class="command-preview">{startCommandPreview}</code>
 			</div>
 
@@ -328,7 +357,11 @@
 			<button
 				class="save-btn"
 				onclick={save}
-				disabled={saving || removing || !directory.trim() || draftPort === null}
+				disabled={saving ||
+					removing ||
+					!directory.trim() ||
+					draftPort === null ||
+					missingCustomCommand}
 			>
 				{saving ? 'Saving…' : isEditing ? 'Save changes' : 'Add server'}
 			</button>

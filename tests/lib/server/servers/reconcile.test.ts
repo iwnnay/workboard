@@ -11,6 +11,7 @@ function server(overrides: Partial<ManagedServer> = {}): ManagedServer {
 		alias: 'knowledge',
 		directory: 'C:\\projects\\knowledge',
 		serverType: 'node',
+		startCommand: '',
 		port: 9150,
 		docker: false,
 		dockerCommand: '',

@@ -57,6 +57,13 @@
       "when": 1794930724128,
       "tag": "0007_nested_test_globs",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798429055534,
+      "tag": "0008_custom_start_command",
+      "breakpoints": true
     }
   ]
 }

@@ -35,7 +35,7 @@ function toManagedServer(row: ManagedServerRow): ManagedServer {
 	if (!isServerType(row.serverType)) {
 		throw new Error(
 			`reading managed server ${row.id} ("${row.alias}"): stored server_type ` +
-				`${JSON.stringify(row.serverType)} is not one of "python" | "node" | "yarn"`
+				`${JSON.stringify(row.serverType)} is not one of "python" | "node" | "yarn" | "custom"`
 		);
 	}
 	return { ...row, serverType: row.serverType };
@@ -75,6 +75,13 @@ export async function normaliseDraft(input: unknown): Promise<ManagedServerDraft
 			? draft.alias.trim()
 			: aliasFromDirectory(directory);
 
+	const startCommand = typeof draft.startCommand === 'string' ? draft.startCommand.trim() : '';
+	if (serverType === 'custom' && !startCommand) {
+		throw new Error(
+			`saving managed server for "${directory}": server type is "custom" but no start command was given`
+		);
+	}
+
 	const docker = Boolean(draft.docker);
 	const dockerCommandInput =
 		typeof draft.dockerCommand === 'string' ? draft.dockerCommand.trim() : '';
@@ -83,6 +90,7 @@ export async function normaliseDraft(input: unknown): Promise<ManagedServerDraft
 		alias,
 		directory,
 		serverType,
+		startCommand,
 		port: parsePort(draft.port),
 		docker,
 		dockerCommand: docker ? dockerCommandInput || DEFAULT_DOCKER_COMMAND : dockerCommandInput
@@ -205,7 +213,7 @@ export async function startServer(id: string): Promise<ServerStatus> {
 	}
 
 	const logPath = logPathFor(id);
-	const command = buildStartCommand(server.serverType);
+	const command = buildStartCommand(server.serverType, server.startCommand);
 	const pid = await spawnBackgroundCommand(command, server.directory, logPath, {
 		PORT: String(server.port)
 	});

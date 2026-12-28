@@ -21,6 +21,14 @@ describe('buildStartCommand', () => {
 		expect(buildStartCommand('yarn')).toBe('yarn dev');
 	});
 
+	it('runs the given command for a custom server', () => {
+		expect(buildStartCommand('custom', '  bun run dev  ')).toBe('bun run dev');
+	});
+
+	it('rejects a custom server without a command', () => {
+		expect(() => buildStartCommand('custom', '   ')).toThrow(/no start command/);
+	});
+
 	it('rejects an unknown server type', () => {
 		expect(() => buildStartCommand('ruby' as 'node')).toThrow(/unknown server type/);
 	});
@@ -37,6 +45,10 @@ describe('describeStartCommand', () => {
 
 	it('shows the env prefix a yarn server will be launched with', () => {
 		expect(describeStartCommand('yarn', 5173)).toBe('PORT=5173 yarn dev');
+	});
+
+	it('shows the env prefix a custom server will be launched with', () => {
+		expect(describeStartCommand('custom', 4000, 'bun run dev')).toBe('PORT=4000 bun run dev');
 	});
 });
 
@@ -83,10 +95,11 @@ describe('parsePort', () => {
 });
 
 describe('isServerType', () => {
-	it('accepts the three supported types', () => {
+	it('accepts the four supported types', () => {
 		expect(isServerType('python')).toBe(true);
 		expect(isServerType('node')).toBe(true);
 		expect(isServerType('yarn')).toBe(true);
+		expect(isServerType('custom')).toBe(true);
 	});
 
 	it('rejects anything else', () => {

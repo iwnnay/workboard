@@ -101,6 +101,7 @@ export const managedServer = sqliteTable('managed_server', {
 	alias: text('alias').notNull(),
 	directory: text('directory').notNull(),
 	serverType: text('server_type').notNull(),
+	startCommand: text('start_command').notNull().default(''),
 	port: integer('port').notNull(),
 	docker: integer('docker', { mode: 'boolean' }).notNull().default(false),
 	dockerCommand: text('docker_command').notNull().default(''),

@@ -52,13 +52,14 @@ export type Bookmark = {
 };
 
 /** How a managed server is launched. `python` → `uv run …`, `node` → `npm run dev`, `yarn` → `yarn dev`. */
-export type ServerType = 'python' | 'node' | 'yarn';
+export type ServerType = 'python' | 'node' | 'yarn' | 'custom';
 
 export type ManagedServer = {
 	id: string;
 	alias: string;
 	directory: string;
 	serverType: ServerType;
+	startCommand: string;
 	/** Where the server listens: how it is started, probed and linked to. */
 	port: number;
 	docker: boolean;
@@ -74,6 +75,7 @@ export type ManagedServerDraft = {
 	alias: string;
 	directory: string;
 	serverType: ServerType;
+	startCommand: string;
 	port: number;
 	docker: boolean;
 	dockerCommand: string;

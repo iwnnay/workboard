@@ -3,7 +3,7 @@ import type { ServerType } from './types';
 export const DEFAULT_DOCKER_COMMAND = 'docker compose up -d';
 export const DEFAULT_DOCKER_STOP_COMMAND = 'docker compose down';
 export function isServerType(value: unknown): value is ServerType {
-	return value === 'python' || value === 'node' || value === 'yarn';
+	return value === 'python' || value === 'node' || value === 'yarn' || value === 'custom';
 }
 
 export function isValidPort(port: number): boolean {
@@ -23,7 +23,7 @@ export function parsePort(value: unknown): number {
 	return port;
 }
 
-export function buildStartCommand(serverType: ServerType): string {
+export function buildStartCommand(serverType: ServerType, customCommand = ''): string {
 	if (serverType === 'python') {
 		return 'uv run start_server';
 	}
@@ -33,14 +33,27 @@ export function buildStartCommand(serverType: ServerType): string {
 	if (serverType === 'yarn') {
 		return 'yarn dev';
 	}
+	if (serverType === 'custom') {
+		const command = customCommand.trim();
+		if (!command) {
+			throw new Error(
+				'building start command: server type is "custom" but no start command was given'
+			);
+		}
+		return command;
+	}
 	throw new Error(
-		`building start command: unknown server type ${JSON.stringify(serverType)}; expected "python", "node" or "yarn"`
+		`building start command: unknown server type ${JSON.stringify(serverType)}; expected "python", "node", "yarn" or "custom"`
 	);
 }
 
-export function describeStartCommand(serverType: ServerType, port: number): string {
+export function describeStartCommand(
+	serverType: ServerType,
+	port: number,
+	customCommand = ''
+): string {
 	const prefix = `PORT=${port} `;
-	return prefix + buildStartCommand(serverType);
+	return prefix + buildStartCommand(serverType, customCommand);
 }
 
 export function deriveDockerStopCommand(startCommand: string): string {
