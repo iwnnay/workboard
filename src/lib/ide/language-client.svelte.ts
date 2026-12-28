@@ -15,12 +15,16 @@ const extensionOf = (path: string): string => {
 	return dot > 0 ? name.slice(dot).toLowerCase() : '';
 };
 
+const languageNameOf = (path: string): string =>
+	['.py', '.pyi'].includes(extensionOf(path)) ? 'Pyright' : 'TypeScript';
+
 const isAbort = (caught: unknown): boolean =>
 	caught instanceof DOMException && caught.name === 'AbortError';
 
 export class LanguageClient {
 	busyLabel = $state('');
-	private answeredOnce = false;
+	private answeredLanguages = new SvelteSet<string>();
+	private slowLanguage = '';
 	private slowCount = 0;
 	private unsupportedExtensions = new SvelteSet<string>();
 	private pending: PendingRequest[] = [];
@@ -70,6 +74,7 @@ export class LanguageClient {
 		const existing = signal
 			? undefined
 			: this.pending.find((entry) => entry.identity === identity && entry.content === content);
+		const language = languageNameOf(path);
 		let markedSlow = false;
 		let slowTimer: ReturnType<typeof setTimeout> | null = null;
 		if (existing) {
@@ -77,7 +82,7 @@ export class LanguageClient {
 		}
 		slowTimer = setTimeout(() => {
 			markedSlow = true;
-			this.markSlow(1);
+			this.markSlow(1, language);
 		}, slowAfterMilliseconds);
 		const answer: Promise<LanguageAnswer> = request<LanguageAnswer>('/api/ide/language', {
 			method: 'POST',
@@ -88,7 +93,7 @@ export class LanguageClient {
 				if (!reply.supported) {
 					this.unsupportedExtensions.add(extensionOf(path));
 				}
-				this.answeredOnce = true;
+				this.answeredLanguages.add(language);
 				return reply;
 			})
 			.finally(() => {
@@ -96,7 +101,7 @@ export class LanguageClient {
 					clearTimeout(slowTimer);
 				}
 				if (markedSlow) {
-					this.markSlow(-1);
+					this.markSlow(-1, language);
 				}
 				this.pending = this.pending.filter((entry) => entry.answer !== answer);
 			});
@@ -104,13 +109,16 @@ export class LanguageClient {
 		return answer;
 	}
 
-	private markSlow(change: number): void {
+	private markSlow(change: number, language: string): void {
 		this.slowCount = Math.max(0, this.slowCount + change);
+		if (change > 0) {
+			this.slowLanguage = language;
+		}
 		this.busyLabel =
 			this.slowCount > 0
-				? this.answeredOnce
-					? 'TypeScript working…'
-					: 'TypeScript warming up…'
+				? this.answeredLanguages.has(this.slowLanguage)
+					? ` working…`
+					: ` warming up…`
 				: '';
 	}
 }

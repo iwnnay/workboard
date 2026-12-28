@@ -2,6 +2,8 @@ import { extname } from 'node:path';
 import type { HoverContent } from '$lib/components/code-editor/code-editor-binding';
 import { badRequest } from './http';
 import { resolveSafePath } from './paths';
+import { hoverPython, navigatePython } from './python-queries';
+import { pythonExtensions, pythonServices, type PythonServiceRegistry } from './python-service';
 import { hoverAt, navigateFrom, type NavigationAnswer } from './typescript-queries';
 import {
 	typescriptExtensions,
@@ -67,12 +69,50 @@ export const parseLanguageRequest = (
 
 const unsupported = (reason: string): LanguageAnswer => ({ supported: false, reason });
 
+const answerPythonRequest = async (
+	request: LanguageRequest,
+	absoluteFile: string,
+	registry: PythonServiceRegistry
+): Promise<LanguageAnswer> => {
+	try {
+		const project = registry.projectFor(request.root, absoluteFile);
+		if (request.kind === 'hover') {
+			return {
+				supported: true,
+				kind: 'hover',
+				hover: await hoverPython(project, absoluteFile, request.content, request.offset)
+			};
+		}
+		return {
+			supported: true,
+			kind: 'navigate',
+			...(await navigatePython(
+				project,
+				request.root,
+				absoluteFile,
+				request.content,
+				request.offset
+			))
+		};
+	} catch (caught) {
+		throw new Error(
+			`asking Pyright for ${request.kind} at offset ${request.offset} of "${request.path}": ` +
+				(caught instanceof Error ? caught.message : String(caught)),
+			{ cause: caught }
+		);
+	}
+};
+
 export const answerLanguageRequest = async (
 	request: LanguageRequest,
-	registry: TypeScriptServiceRegistry = typescriptServices
+	registry: TypeScriptServiceRegistry = typescriptServices,
+	pythonRegistry: PythonServiceRegistry = pythonServices
 ): Promise<LanguageAnswer> => {
 	const absoluteFile = resolveSafePath(request.root, request.path);
 	const extension = extname(absoluteFile).toLowerCase();
+	if (pythonExtensions.has(extension)) {
+		return answerPythonRequest(request, absoluteFile, pythonRegistry);
+	}
 	const isSvelte = extension === '.svelte';
 	if (!typescriptExtensions.has(extension) && !isSvelte) {
 		return unsupported(`no language service for ${extension || 'files without an extension'} yet`);

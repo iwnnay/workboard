@@ -233,7 +233,7 @@ describe('files and projects', () => {
 		const root = makeProject({ 'src/answer.ts': answerSource });
 
 		const answer = await answerLanguageRequest(
-			{ root, path: 'src/tool.py', content: 'answer = 42', offset: 1, kind: 'hover' },
+			{ root, path: 'src/tool.rb', content: 'answer = 42', offset: 1, kind: 'hover' },
 			registry
 		);
 
