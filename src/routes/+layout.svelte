@@ -2,6 +2,8 @@
 	import favicon from '$lib/assets/favicon.svg';
 	import ProjectsModal from '$lib/components/ProjectsModal.svelte';
 	import { projectsManager } from '$lib/projects-manager.svelte';
+	import SettingsModal from '$lib/components/SettingsModal.svelte';
+	import { settingsManager } from '$lib/settingsManager.svelte';
 
 	let { children } = $props();
 </script>
@@ -15,6 +17,10 @@
 
 {#if projectsManager.open}
 	<ProjectsModal onClose={projectsManager.hide} />
+{/if}
+
+{#if settingsManager.open}
+	<SettingsModal onClose={settingsManager.hide} />
 {/if}
 
 <style>

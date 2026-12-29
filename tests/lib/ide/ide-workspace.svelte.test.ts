@@ -14,7 +14,8 @@ vi.mock('$lib/file-api', () => ({
 			byteSize: 10,
 			baseHash: `hash-of-${path}`
 		})),
-		saveProjectFile: vi.fn(async () => ({ kind: 'saved', baseHash: 'saved-hash', byteSize: 1 }))
+		saveProjectFile: vi.fn(async () => ({ kind: 'saved', baseHash: 'saved-hash', byteSize: 1 })),
+		saveProjectFileOnUnload: vi.fn()
 	}
 }));
 
@@ -377,6 +378,175 @@ describe('changes on disk', () => {
 	});
 });
 
+describe('auto-save', () => {
+	it('saves dirty files that are safe to write and skips the rest', async () => {
+		const workspace = new IdeWorkspace('project');
+		const controller = fakeController({
+			'edited.ts': 'edited text',
+			'clean.ts': 'clean text',
+			'changed.ts': 'changed text',
+			'conflicted.ts': 'conflicted text'
+		});
+		const { fileApi } = await import('$lib/file-api');
+		const saveProjectFile = vi.mocked(fileApi.saveProjectFile);
+		workspace.registerController(primaryPaneId, controller);
+		for (const path of ['edited.ts', 'clean.ts', 'changed.ts', 'conflicted.ts']) {
+			await workspace.openFile(path);
+		}
+		workspace.setDirty('edited.ts', true);
+		workspace.setDirty('changed.ts', true);
+		workspace.setDirty('conflicted.ts', true);
+		diskHashes['changed.ts'] = 'someone-else';
+		await workspace.checkDiskChanges();
+		workspace.files.set('conflicted.ts', {
+			...workspace.files.get('conflicted.ts')!,
+			conflict: 'changed on disk'
+		});
+		saveProjectFile.mockClear();
+
+		await workspace.autoSave();
+
+		expect(saveProjectFile.mock.calls.map(([request]) => request.path)).toEqual(['edited.ts']);
+		expect(workspace.files.get('edited.ts')).toMatchObject({
+			dirty: false,
+			content: 'edited text'
+		});
+		expect(workspace.files.get('edited.ts')?.status).toMatch(/^auto-saved /);
+		expect(workspace.files.get('changed.ts')?.dirty).toBe(true);
+	});
+
+	it('keeps a file dirty when it was edited while the save was in flight', async () => {
+		const workspace = new IdeWorkspace('project');
+		const controller = fakeController({ 'typing.ts': 'first' });
+		const { fileApi } = await import('$lib/file-api');
+		workspace.registerController(primaryPaneId, controller);
+		await workspace.openFile('typing.ts');
+		workspace.setDirty('typing.ts', true);
+		vi.mocked(fileApi.saveProjectFile).mockImplementationOnce(async () => {
+			controller.texts['typing.ts'] = 'first and more';
+			return { kind: 'saved', baseHash: 'after-first', byteSize: 5 };
+		});
+
+		await workspace.autoSave();
+
+		expect(controller.markSaved).not.toHaveBeenCalled();
+		expect(workspace.files.get('typing.ts')).toMatchObject({
+			dirty: true,
+			content: 'first',
+			baseHash: 'after-first'
+		});
+	});
+});
+
+describe('unsaved drafts in local storage', () => {
+	const storedDrafts = () => JSON.parse(localStorage.getItem('ide_drafts_project') ?? 'null');
+
+	it('keeps only files with changes that are not on disk yet, and forgets them once saved', async () => {
+		const workspace = new IdeWorkspace('project');
+		const controller = fakeController({
+			'edited.ts': 'edited text',
+			'clean.ts': 'contents of clean.ts'
+		});
+		workspace.registerController(primaryPaneId, controller);
+		await workspace.openFile('edited.ts');
+		await workspace.openFile('clean.ts');
+		workspace.setDirty('edited.ts', true);
+
+		workspace.flushDrafts();
+		expect(storedDrafts()).toEqual({
+			'edited.ts': { text: 'edited text', baseHash: 'hash-of-edited.ts' }
+		});
+
+		await workspace.saveFile('edited.ts');
+		workspace.flushDrafts();
+		expect(storedDrafts()).toBeNull();
+	});
+
+	it('reopens a draft as unsaved text and saves it when the file on disk is unchanged', async () => {
+		const workspace = new IdeWorkspace('project');
+		const { fileApi } = await import('$lib/file-api');
+		await workspace.openFile('notes.md');
+		localStorage.setItem(
+			'ide_drafts_project',
+			JSON.stringify({ 'notes.md': { text: 'typed before reload', baseHash: 'hash-of-notes.md' } })
+		);
+		vi.mocked(fileApi.saveProjectFile).mockClear();
+
+		const reopened = new IdeWorkspace('project');
+		await reopened.restore(() => true);
+		expect(reopened.files.get('notes.md')).toMatchObject({
+			buffer: 'typed before reload',
+			dirty: true,
+			diskState: 'same'
+		});
+
+		await reopened.autoSave();
+		expect(vi.mocked(fileApi.saveProjectFile).mock.calls[0]?.[0]).toMatchObject({
+			path: 'notes.md',
+			content: 'typed before reload'
+		});
+	});
+
+	it('drops a draft that the disk already holds', async () => {
+		const workspace = new IdeWorkspace('project');
+		await workspace.openFile('saved.ts');
+		localStorage.setItem(
+			'ide_drafts_project',
+			JSON.stringify({ 'saved.ts': { text: 'contents of saved.ts', baseHash: 'older-hash' } })
+		);
+
+		const reopened = new IdeWorkspace('project');
+		await reopened.restore(() => true);
+
+		expect(reopened.files.get('saved.ts')).toMatchObject({ dirty: false, buffer: null });
+		expect(storedDrafts()).toBeNull();
+	});
+
+	it('flags a draft as changed on disk when the file moved on since the draft was made', async () => {
+		const workspace = new IdeWorkspace('project');
+		await workspace.openFile('shared.ts');
+		localStorage.setItem(
+			'ide_drafts_project',
+			JSON.stringify({ 'shared.ts': { text: 'my edit', baseHash: 'older-hash' } })
+		);
+
+		const reopened = new IdeWorkspace('project');
+		await reopened.restore(() => true);
+
+		expect(reopened.files.get('shared.ts')).toMatchObject({
+			buffer: 'my edit',
+			dirty: true,
+			diskState: 'changed',
+			baseHash: 'older-hash',
+			diskHash: 'hash-of-shared.ts'
+		});
+		expect(reopened.autoSavable()).toEqual([]);
+	});
+
+	it('writes drafts and sends a keepalive save for each savable file when the page unloads', async () => {
+		const workspace = new IdeWorkspace('project');
+		const controller = fakeController({ 'leaving.ts': 'last words' });
+		const { fileApi } = await import('$lib/file-api');
+		workspace.registerController(primaryPaneId, controller);
+		await workspace.openFile('leaving.ts');
+		workspace.setDirty('leaving.ts', true);
+		vi.mocked(fileApi.saveProjectFileOnUnload).mockClear();
+
+		workspace.saveOnUnload();
+
+		expect(storedDrafts()).toEqual({
+			'leaving.ts': { text: 'last words', baseHash: 'hash-of-leaving.ts' }
+		});
+		expect(fileApi.saveProjectFileOnUnload).toHaveBeenCalledWith(
+			expect.objectContaining({
+				path: 'leaving.ts',
+				content: 'last words',
+				baseHash: 'hash-of-leaving.ts'
+			})
+		);
+	});
+});
+
 describe('persistence', () => {
 	it('restores both panes and the focused one', async () => {
 		const first = new IdeWorkspace('project');
@@ -396,7 +566,32 @@ describe('persistence', () => {
 		await first.openFile('removed.ts');
 
 		const second = new IdeWorkspace('project');
-		await second.restore((path) => path !== 'removed.ts');
+		diskHashes['removed.ts'] = null;
+		await second.restore(() => true);
+
+		expect(second.panes[0].tabs).toEqual(['a.ts']);
+	});
+
+	it('keeps tabs for files the explorer has not listed yet, such as ones in ignored folders', async () => {
+		const first = new IdeWorkspace('project');
+		await first.openFile('build/notes.md');
+
+		const second = new IdeWorkspace('project');
+		await second.restore(() => false);
+
+		expect(second.panes[0].tabs).toEqual(['build/notes.md']);
+	});
+
+	it("falls back to the explorer's list when the existence check fails", async () => {
+		const first = new IdeWorkspace('project');
+		const { ideApi } = await import('$lib/ide-api');
+		await first.openFile('a.ts');
+		await first.openFile('unlisted.ts');
+		vi.mocked(ideApi.fileHashes).mockRejectedValueOnce(new Error('server down'));
+		vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
+
+		const second = new IdeWorkspace('project');
+		await second.restore((path) => path === 'a.ts');
 
 		expect(second.panes[0].tabs).toEqual(['a.ts']);
 	});

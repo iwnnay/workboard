@@ -2,7 +2,7 @@
 	import AppMenu from '$lib/components/AppMenu.svelte';
 	import ServersButton from '$lib/components/ServersButton.svelte';
 	import { onMount, tick, untrack } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import CodeSearchModal from '$lib/components/CodeSearchModal.svelte';
 	import ProjectPicker from '$lib/components/ProjectPicker.svelte';
@@ -15,6 +15,9 @@
 	import { ExplorerStore } from '$lib/ide/explorer-store.svelte';
 	import { IdeWorkspace, isPaneDirection, type PaneEdge } from '$lib/ide/ide-workspace.svelte';
 	import { projectsManager } from '$lib/projects-manager.svelte';
+	import { settingsApi } from '$lib/settingsApi';
+	import { settingsManager } from '$lib/settingsManager.svelte';
+	import type { AppSettings } from '$lib/appSettings';
 	import {
 		windowCommandKeys,
 		type EditorReveal,
@@ -43,7 +46,9 @@
 	const focusRefreshGapMilliseconds = 2000;
 	const panePrefixTimeoutMilliseconds = 1500;
 	const searchQueryLimit = 200;
+	const unsavedListLimit = 10;
 
+	let appSettings = $state<AppSettings>(untrack(() => data.settings));
 	let explorerWidth = $state(280);
 	let topPaneHeight = $state(360);
 	let editorAreaHeight = $state(0);
@@ -58,6 +63,7 @@
 	let panePrefixPending = $state(false);
 	let panePrefixTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastFocusRefresh = 0;
+	let leaveApproved = false;
 
 	const projectId = $derived(
 		data.projects.some((entry) => entry.id === data.requestedProjectId)
@@ -96,12 +102,6 @@
 	};
 
 	const selectProject = (id: string) => {
-		if (
-			workspace?.anyDirty &&
-			!confirm('Discard unsaved changes in open files and switch project?')
-		) {
-			return;
-		}
 		rememberProject(id);
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		void goto(`${resolve('/ide')}?projectId=${encodeURIComponent(id)}`);
@@ -117,6 +117,9 @@
 			return;
 		}
 		await nextWorkspace.restore((path) => nextExplorer.isOpenableFile(path));
+		if (untrack(() => appSettings.autoSaveEnabled || appSettings.saveOnLeaveEnabled)) {
+			await nextWorkspace.autoSave();
+		}
 		if (initialPath && nextExplorer.isOpenableFile(initialPath)) {
 			await nextWorkspace.openFile(initialPath, {
 				reveal: initialLine ? { line: initialLine } : undefined
@@ -323,7 +326,82 @@
 		lastFocusRefresh = now;
 		void explorer.refresh();
 		void workspace?.checkDiskChanges();
+		void settingsApi
+			.read()
+			.then((latest) => (appSettings = latest))
+			.catch((caught: unknown) => {
+				console.error('refreshing app settings for the IDE when the window regained focus', caught);
+			});
 	};
+
+	const autoSaveOnLeave = () => {
+		workspace?.flushDrafts();
+		if (appSettings.saveOnLeaveEnabled) {
+			void workspace?.autoSave();
+		}
+	};
+
+	const saveBeforeUnload = () => {
+		if (appSettings.saveOnLeaveEnabled) {
+			workspace?.saveOnUnload();
+		} else {
+			workspace?.flushDrafts();
+		}
+	};
+
+	const autoSaveWhenHidden = () => {
+		if (document.visibilityState === 'hidden') {
+			autoSaveOnLeave();
+		}
+	};
+
+	const leaveAfterSaving = async (destination: URL) => {
+		const current = workspace;
+		const triedSaving = appSettings.saveOnLeaveEnabled;
+		let unsaved: string[];
+		if (current && triedSaving) {
+			await current.autoSave();
+		}
+		unsaved = current
+			? [...current.files.values()].filter((file) => file.dirty).map((file) => file.path)
+			: [];
+		if (unsaved.length > 0) {
+			const listed = unsaved.slice(0, unsavedListLimit).join('\n');
+			const more =
+				unsaved.length > unsavedListLimit ? `\n…and ${unsaved.length - unsavedListLimit} more` : '';
+			const reason = triedSaving
+				? `${unsaved.length} file(s) could not be saved automatically (a save conflict, or the file changed on disk)`
+				: `${unsaved.length} file(s) have unsaved changes and saving when leaving is turned off in Settings`;
+			if (!confirm(`${reason}. Discard those changes and leave?\n\n${listed}${more}`)) {
+				return;
+			}
+			current?.clearDrafts();
+		} else {
+			current?.flushDrafts();
+		}
+		leaveApproved = true;
+		try {
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			await goto(destination);
+		} finally {
+			leaveApproved = false;
+		}
+	};
+
+	beforeNavigate((navigation) => {
+		const destination = navigation.to?.url ?? null;
+		const staysInProject =
+			destination?.pathname === resolve('/ide') &&
+			(destination.searchParams.get('projectId') ?? '') === projectId;
+		if (leaveApproved || navigation.willUnload || !destination || staysInProject) {
+			return;
+		}
+		if (!workspace?.anyDirty) {
+			return;
+		}
+		navigation.cancel();
+		void leaveAfterSaving(destination);
+	});
 
 	onMount(() => {
 		const saved = savedProjectId();
@@ -349,6 +427,32 @@
 	});
 
 	$effect(() => {
+		const currentWorkspace = workspace;
+		return () => currentWorkspace?.dispose();
+	});
+
+	$effect(() => {
+		const latest = settingsManager.lastSaved;
+		if (latest) {
+			appSettings = latest;
+		}
+	});
+
+	$effect(() => {
+		const currentWorkspace = workspace;
+		const intervalMilliseconds = appSettings.autoSaveIntervalSeconds * 1000;
+		const timer =
+			currentWorkspace && appSettings.autoSaveEnabled
+				? setInterval(() => void currentWorkspace.autoSave(), intervalMilliseconds)
+				: null;
+		return () => {
+			if (timer !== null) {
+				clearInterval(timer);
+			}
+		};
+	});
+
+	$effect(() => {
 		const path = activePath;
 		if (path && explorer) {
 			untrack(() => explorer?.reveal(path));
@@ -359,12 +463,11 @@
 <svelte:window
 	onkeydowncapture={onWindowKeydownCapture}
 	onfocus={refreshOnFocus}
-	onbeforeunload={(event) => {
-		if (workspace?.anyDirty) {
-			event.preventDefault();
-		}
-	}}
+	onblur={autoSaveOnLeave}
+	onbeforeunload={saveBeforeUnload}
 />
+
+<svelte:document onvisibilitychange={autoSaveWhenHidden} />
 
 <div class="ide-page">
 	<header class="topbar">

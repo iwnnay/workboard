@@ -67,5 +67,19 @@ export const fileApi = {
 
 	saveDiffMember: (request: SaveFileRequest & { range: string }) => putSave('/api/file', request),
 
-	saveProjectFile: (request: SaveFileRequest) => putSave('/api/ide/file', request)
+	saveProjectFile: (request: SaveFileRequest) => putSave('/api/ide/file', request),
+
+	saveProjectFileOnUnload: (request: SaveFileRequest): void => {
+		void fetch('/api/ide/file', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(request),
+			keepalive: true
+		}).catch((caught: unknown) => {
+			console.error(
+				`saving ${request.path} of project ${request.projectId} while the page unloads`,
+				caught
+			);
+		});
+	}
 };

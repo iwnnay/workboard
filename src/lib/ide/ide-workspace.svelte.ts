@@ -64,6 +64,8 @@ type OpenOptions = { paneId?: string; reveal?: RevealTarget; recordHistory?: boo
 
 type PersistedPane = { tabs: string[]; active: string | null };
 
+type FileDraft = { text: string; baseHash: string };
+
 type PersistedState = { panes: PersistedPane[]; focusedPane: number; layout?: PaneLayout };
 
 export const primaryPaneId = 'primary';
@@ -71,6 +73,8 @@ export const secondaryPaneId = 'secondary';
 
 const maximumPanes = 2;
 const cursorHistoryDelayMilliseconds = 1000;
+const draftWriteDelayMilliseconds = 1000;
+const keepaliveBodyLimitBytes = 60_000;
 
 const messageOf = (caught: unknown): string =>
 	caught instanceof Error ? caught.message : String(caught);
@@ -89,6 +93,30 @@ const unloadedFile = (path: string): OpenFile => ({
 	saving: false,
 	status: ''
 });
+
+const draftChange = (
+	diskContent: string,
+	diskHash: string,
+	draft: FileDraft | null
+): Partial<OpenFile> => {
+	const usable =
+		!!draft &&
+		typeof draft.text === 'string' &&
+		typeof draft.baseHash === 'string' &&
+		draft.text !== diskContent;
+	if (!draft || !usable) {
+		return {};
+	}
+	return draft.baseHash === diskHash
+		? { buffer: draft.text, dirty: true }
+		: {
+				buffer: draft.text,
+				dirty: true,
+				baseHash: draft.baseHash,
+				diskHash,
+				diskState: 'changed'
+			};
+};
 
 const emptyPane = (id: string): PaneModel => ({ id, tabs: [], active: null, reveal: null });
 
@@ -110,8 +138,13 @@ export class IdeWorkspace {
 	private history = new NavigationHistory();
 	private revealNonce = 0;
 	private cursorTimer: ReturnType<typeof setTimeout> | null = null;
+	private draftTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(readonly projectId: string) {}
+
+	private get draftStorageKey(): string {
+		return `ide_drafts_${this.projectId || 'default'}`;
+	}
 
 	private get storageKey(): string {
 		return `ide_state_${this.projectId || 'default'}`;
@@ -176,7 +209,7 @@ export class IdeWorkspace {
 		}
 	}
 
-	private async loadFile(path: string): Promise<void> {
+	private async loadFile(path: string, draft: FileDraft | null = null): Promise<void> {
 		if (this.files.has(path)) {
 			return;
 		}
@@ -186,7 +219,8 @@ export class IdeWorkspace {
 			this.updateFile(path, {
 				content: loaded.content,
 				baseHash: loaded.baseHash,
-				eol: loaded.eol
+				eol: loaded.eol,
+				...draftChange(loaded.content, loaded.baseHash, draft)
 			});
 		} catch (caught) {
 			this.updateFile(path, { loadError: messageOf(caught) });
@@ -293,6 +327,7 @@ export class IdeWorkspace {
 		if (!pane || position === -1) {
 			return;
 		}
+		this.scheduleDraftWrite();
 		pane.tabs.splice(position, 1);
 		if (pane.active === path) {
 			pane.active = pane.tabs[Math.min(position, pane.tabs.length - 1)] ?? null;
@@ -469,6 +504,7 @@ export class IdeWorkspace {
 
 	mirrorChanges(sourcePaneId: string, path: string, changes: ChangeSet): void {
 		this.textRevision += 1;
+		this.scheduleDraftWrite();
 		for (const pane of this.panes) {
 			if (pane.id !== sourcePaneId && pane.tabs.includes(path)) {
 				this.controllers.get(pane.id)?.applyExternalChanges(path, changes);
@@ -479,6 +515,112 @@ export class IdeWorkspace {
 	setDirty(path: string, dirty: boolean): void {
 		if (this.files.get(path)?.dirty !== dirty) {
 			this.updateFile(path, { dirty });
+			this.scheduleDraftWrite();
+		}
+	}
+
+	private collectDrafts(): Record<string, FileDraft> {
+		const drafts: Record<string, FileDraft> = {};
+		for (const file of this.files.values()) {
+			const text = file.dirty && file.content !== null ? this.textOf(file.path) : null;
+			if (text !== null && text !== file.content) {
+				drafts[file.path] = { text, baseHash: file.baseHash };
+			}
+		}
+		return drafts;
+	}
+
+	private readDrafts(): Record<string, FileDraft> {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(localStorage.getItem(this.draftStorageKey) ?? '{}');
+		} catch (caught) {
+			console.error(
+				`reading unsaved IDE changes for project ${this.projectId} from local storage key ${this.draftStorageKey}: the stored value is not valid JSON`,
+				caught
+			);
+			return {};
+		}
+		return parsed && typeof parsed === 'object' ? (parsed as Record<string, FileDraft>) : {};
+	}
+
+	flushDrafts(): void {
+		const drafts = this.collectDrafts();
+		const count = Object.keys(drafts).length;
+		if (this.draftTimer !== null) {
+			clearTimeout(this.draftTimer);
+			this.draftTimer = null;
+		}
+		try {
+			if (count === 0) {
+				localStorage.removeItem(this.draftStorageKey);
+			} else {
+				localStorage.setItem(this.draftStorageKey, JSON.stringify(drafts));
+			}
+		} catch (caught) {
+			console.error(
+				`keeping unsaved IDE changes to ${count} file(s) of project ${this.projectId} in local storage key ${this.draftStorageKey}`,
+				caught
+			);
+		}
+	}
+
+	private scheduleDraftWrite(): void {
+		if (this.draftTimer !== null) {
+			clearTimeout(this.draftTimer);
+		}
+		this.draftTimer = setTimeout(() => this.flushDrafts(), draftWriteDelayMilliseconds);
+	}
+
+	clearDrafts(): void {
+		if (this.draftTimer !== null) {
+			clearTimeout(this.draftTimer);
+			this.draftTimer = null;
+		}
+		try {
+			localStorage.removeItem(this.draftStorageKey);
+		} catch (caught) {
+			console.error(
+				`removing unsaved IDE changes for project ${this.projectId} from local storage key ${this.draftStorageKey}`,
+				caught
+			);
+		}
+	}
+
+	dispose(): void {
+		if (this.draftTimer !== null) {
+			clearTimeout(this.draftTimer);
+			this.draftTimer = null;
+		}
+		if (this.cursorTimer !== null) {
+			clearTimeout(this.cursorTimer);
+			this.cursorTimer = null;
+		}
+	}
+
+	saveOnUnload(): void {
+		const encoder = new TextEncoder();
+		let budget = keepaliveBodyLimitBytes;
+		this.flushDrafts();
+		for (const file of this.autoSavable()) {
+			const content = this.textOf(file.path);
+			const request =
+				content === null
+					? null
+					: {
+							projectId: this.projectId,
+							path: file.path,
+							content,
+							eol: file.eol,
+							baseHash: file.baseHash,
+							force: false
+						};
+			const size = request ? encoder.encode(JSON.stringify(request)).length : 0;
+			if (!request || size > budget) {
+				continue;
+			}
+			budget -= size;
+			fileApi.saveProjectFileOnUnload(request);
 		}
 	}
 
@@ -490,9 +632,14 @@ export class IdeWorkspace {
 		this.updateFile(path, { conflict: null });
 	}
 
-	async saveFile(path: string, options: { force?: boolean } = {}): Promise<boolean> {
+	async saveFile(
+		path: string,
+		options: { force?: boolean; automatic?: boolean } = {}
+	): Promise<boolean> {
 		const file = this.files.get(path);
 		const content = this.textOf(path);
+		const savedLabel = options.automatic ? 'auto-saved' : 'saved';
+		let caughtUp: boolean;
 		if (!file || content === null || file.saving || file.content === null) {
 			return false;
 		}
@@ -510,26 +657,47 @@ export class IdeWorkspace {
 				this.updateFile(path, { conflict: outcome.message, saving: false });
 				return false;
 			}
-			for (const controller of this.controllersHolding(path)) {
-				controller.markSaved(path);
+			caughtUp = this.textOf(path) === content;
+			if (caughtUp) {
+				for (const controller of this.controllersHolding(path)) {
+					controller.markSaved(path);
+				}
 			}
 			this.updateFile(path, {
 				content,
-				buffer: null,
+				buffer: caughtUp ? null : (this.files.get(path)?.buffer ?? null),
 				baseHash: outcome.baseHash,
 				conflict: null,
-				dirty: false,
+				dirty: !caughtUp,
 				diskState: 'same',
 				diskHash: null,
 				saving: false,
-				status: `saved ${formatClockTime(Date.now())}`
+				status: `${savedLabel} ${formatClockTime(Date.now())}`
 			});
+			this.scheduleDraftWrite();
 			this.onFileSaved?.(path);
 			return true;
 		} catch (caught) {
 			this.updateFile(path, { saving: false, status: messageOf(caught) });
 			return false;
 		}
+	}
+
+	autoSavable(): OpenFile[] {
+		return [...this.files.values()].filter(
+			(file) =>
+				file.dirty &&
+				!file.saving &&
+				!file.conflict &&
+				!file.loadError &&
+				file.content !== null &&
+				file.diskState === 'same'
+		);
+	}
+
+	async autoSave(): Promise<void> {
+		const pending = this.autoSavable();
+		await Promise.all(pending.map((file) => this.saveFile(file.path, { automatic: true })));
 	}
 
 	async reloadFromDisk(path: string): Promise<void> {
@@ -539,6 +707,7 @@ export class IdeWorkspace {
 				controller.replaceDocument(path, loaded.content, { markSaved: true });
 			}
 			this.textRevision += 1;
+			this.scheduleDraftWrite();
 			this.updateFile(path, {
 				content: loaded.content,
 				buffer: null,
@@ -583,7 +752,7 @@ export class IdeWorkspace {
 		for (const file of loaded) {
 			const current = this.files.get(file.path);
 			const diskHash = hashes[file.path];
-			if (!current || diskHash === undefined) {
+			if (!current || diskHash === undefined || current.saving) {
 				continue;
 			}
 			if (diskHash === null) {
@@ -620,9 +789,11 @@ export class IdeWorkspace {
 		}
 		this.history.renamePath(oldPath, newPath);
 		this.persist();
+		this.scheduleDraftWrite();
 	}
 
 	pathDeleted(deletedPath: string): void {
+		this.scheduleDraftWrite();
 		const affected = [...this.files.values()].filter((file) =>
 			isWithinPath(deletedPath, file.path)
 		);
@@ -664,13 +835,38 @@ export class IdeWorkspace {
 		}
 	}
 
+	private async existingOf(
+		paths: string[],
+		isOpenable: (path: string) => boolean
+	): Promise<(path: string) => boolean> {
+		let hashes: Record<string, string | null>;
+		if (paths.length === 0) {
+			return () => false;
+		}
+		try {
+			hashes = (await ideApi.fileHashes(this.projectId, paths)).hashes;
+		} catch (caught) {
+			console.error(
+				`restoring IDE tabs for project ${this.projectId}: checking which of ${paths.length} files still exist failed, falling back to the explorer's file list`,
+				caught
+			);
+			return isOpenable;
+		}
+		return (path) => (path in hashes ? hashes[path] !== null : isOpenable(path));
+	}
+
 	async restore(isOpenable: (path: string) => boolean): Promise<void> {
 		const saved = this.readPersisted();
-		const restoredPanes = (Array.isArray(saved?.panes) ? saved.panes : [])
-			.slice(0, maximumPanes)
+		const savedPanes = (Array.isArray(saved?.panes) ? saved.panes : []).slice(0, maximumPanes);
+		const savedPaths = savedPanes
+			.flatMap((persisted) => (Array.isArray(persisted?.tabs) ? persisted.tabs : []))
+			.filter((path, position, all) => typeof path === 'string' && all.indexOf(path) === position);
+		const exists = await this.existingOf(savedPaths, isOpenable);
+		const drafts = this.readDrafts();
+		const restoredPanes = savedPanes
 			.map((persisted, paneIndex) => {
 				const tabs = (Array.isArray(persisted?.tabs) ? persisted.tabs : []).filter(
-					(path) => typeof path === 'string' && isOpenable(path)
+					(path) => typeof path === 'string' && exists(path)
 				);
 				const active =
 					persisted?.active && tabs.includes(persisted.active)
@@ -694,7 +890,8 @@ export class IdeWorkspace {
 			restoredPanes
 				.flatMap((pane) => pane.tabs)
 				.filter((path, position, all) => all.indexOf(path) === position)
-				.map((path) => this.loadFile(path))
+				.map((path) => this.loadFile(path, drafts[path] ?? null))
 		);
+		this.flushDrafts();
 	}
 }

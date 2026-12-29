@@ -34,6 +34,14 @@ export const reminder = sqliteTable('reminder', {
 		.$defaultFn(() => new Date().toISOString())
 });
 
+export const appSetting = sqliteTable('app_setting', {
+	id: text('id').primaryKey().default('singleton'),
+	settings: text('settings').notNull().default('{}'),
+	updatedAt: text('updated_at')
+		.notNull()
+		.$defaultFn(() => new Date().toISOString())
+});
+
 export const project = sqliteTable('project', {
 	id: text('id')
 		.primaryKey()

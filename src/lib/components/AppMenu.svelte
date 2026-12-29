@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { projectsManager } from '$lib/projects-manager.svelte';
+	import { settingsManager } from '$lib/settingsManager.svelte';
 
 	const pages = [
 		{ href: '/', label: 'Dashboard' },
@@ -39,6 +40,11 @@
 		close();
 		projectsManager.show();
 	};
+
+	const openSettings = () => {
+		close();
+		settingsManager.show();
+	};
 </script>
 
 <svelte:window onkeydown={closeOnEscape} />
@@ -75,6 +81,7 @@
 			{/each}
 			<div class="menu-divider"></div>
 			<button class="menu-item menu-button" onclick={openProjects}>Projects…</button>
+			<button class="menu-item menu-button" onclick={openSettings}>Settings…</button>
 		</nav>
 	{/if}
 </div>

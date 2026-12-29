@@ -29,8 +29,8 @@ if ($LASTEXITCODE -ne 0) { throw "yarn install failed" }
 
 # ── 4. Run database migrations / push schema ──────────────────────────────────
 Write-Host "Applying database schema..."
-yarn db:push
-if ($LASTEXITCODE -ne 0) { throw "db:push failed" }
+yarn db:push --force
+if ($LASTEXITCODE -ne 0) { throw "db:push --force failed (exit code $LASTEXITCODE) applying the schema to the database" }
 
 # ── 5. Build the app ──────────────────────────────────────────────────────────
 Write-Host "Building application..."

@@ -64,6 +64,13 @@
       "when": 1798429055534,
       "tag": "0008_custom_start_command",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798570420924,
+      "tag": "0009_app_settings",
+      "breakpoints": true
     }
   ]
 }
