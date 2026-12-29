@@ -17,6 +17,9 @@ export const ideApi = {
 	remove: (projectId: string, path: string) =>
 		api.del<EntryChange>(`/api/ide/entries${query({ projectId, path })}`),
 
+	openLocation: (projectId: string, path: string) =>
+		api.post<EntryChange>('/api/ide/location', { projectId, path }),
+
 	fileHashes: (projectId: string, paths: string[]) =>
 		api.post<{ hashes: Record<string, string | null> }>('/api/ide/file-hashes', {
 			projectId,

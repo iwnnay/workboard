@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import {
 	existsSync,
 	lstatSync,
@@ -154,6 +155,64 @@ export const deleteEntry = (options: { root: string; path: string }): EntryChang
 		throw wrapFilesystemError(operation, caught);
 	}
 	return { path: options.path.trim(), kind: stats.isDirectory() ? 'directory' : 'file' };
+};
+
+type LaunchCommand = { command: string; args: string[]; verbatim: boolean };
+
+const fileManagerCommand = (absolutePath: string, isDirectory: boolean): LaunchCommand => {
+	if (process.platform === 'win32') {
+		return {
+			command: 'explorer.exe',
+			args: [isDirectory ? `"${absolutePath}"` : `/select,"${absolutePath}"`],
+			verbatim: true
+		};
+	}
+	if (process.platform === 'darwin') {
+		return {
+			command: 'open',
+			args: isDirectory ? [absolutePath] : ['-R', absolutePath],
+			verbatim: false
+		};
+	}
+	return {
+		command: 'xdg-open',
+		args: [isDirectory ? absolutePath : dirname(absolutePath)],
+		verbatim: false
+	};
+};
+
+const launchDetached = (launch: LaunchCommand, operation: string): Promise<void> =>
+	new Promise<void>((settle, reject) => {
+		const child = spawn(launch.command, launch.args, {
+			detached: true,
+			stdio: 'ignore',
+			windowsVerbatimArguments: launch.verbatim
+		});
+		child.once('error', (caught) =>
+			reject(wrapFilesystemError(`${operation}: starting ${launch.command} failed`, caught))
+		);
+		child.once('spawn', () => {
+			child.unref();
+			settle();
+		});
+	});
+
+export const openLocation = async (options: {
+	root: string;
+	path: string;
+}): Promise<EntryChange> => {
+	const trimmedPath = options.path.trim();
+	const operation = `opening "${trimmedPath || '.'}" of ${options.root} in the file manager`;
+	const absolutePath = trimmedPath
+		? resolveSafePath(resolve(options.root), trimmedPath)
+		: resolve(options.root);
+	const stats = statOrNull(absolutePath);
+	const kind: EntryKind = stats?.isDirectory() ? 'directory' : 'file';
+	if (!stats) {
+		throw notFound(`${operation}: "${absolutePath}" does not exist`);
+	}
+	await launchDetached(fileManagerCommand(absolutePath, kind === 'directory'), operation);
+	return { path: trimmedPath, kind };
 };
 
 const maximumHashedPaths = 200;

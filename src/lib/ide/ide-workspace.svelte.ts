@@ -101,6 +101,7 @@ export class IdeWorkspace {
 	focusedPaneId = $state(primaryPaneId);
 	layout = $state<PaneLayout>('rows');
 	historyState = $state({ canGoBack: false, canGoForward: false });
+	textRevision = $state(0);
 	anyDirty = $derived([...this.files.values()].some((file) => file.dirty));
 	onFileSaved: ((path: string) => void) | null = null;
 
@@ -467,6 +468,7 @@ export class IdeWorkspace {
 	}
 
 	mirrorChanges(sourcePaneId: string, path: string, changes: ChangeSet): void {
+		this.textRevision += 1;
 		for (const pane of this.panes) {
 			if (pane.id !== sourcePaneId && pane.tabs.includes(path)) {
 				this.controllers.get(pane.id)?.applyExternalChanges(path, changes);
@@ -536,6 +538,7 @@ export class IdeWorkspace {
 			for (const controller of this.controllersHolding(path)) {
 				controller.replaceDocument(path, loaded.content, { markSaved: true });
 			}
+			this.textRevision += 1;
 			this.updateFile(path, {
 				content: loaded.content,
 				buffer: null,

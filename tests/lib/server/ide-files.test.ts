@@ -16,6 +16,7 @@ import {
 	createEntry,
 	deleteEntry,
 	hashOpenFiles,
+	openLocation,
 	renameEntry,
 	resolveWritablePath
 } from '$lib/server/ide-files';
@@ -178,5 +179,24 @@ describe('hashOpenFiles', () => {
 
 	it('refuses paths outside the project', () => {
 		expect(statusOf(() => hashOpenFiles({ root, paths: ['../elsewhere.ts'] }))).toBe(403);
+	});
+});
+
+describe('openLocation', () => {
+	const rejectionStatusOf = async (path: string): Promise<number | null> => {
+		try {
+			await openLocation({ root, path });
+			return null;
+		} catch (caught) {
+			return caught instanceof ApiError ? caught.status : -1;
+		}
+	};
+
+	it('refuses a path that does not exist before launching anything', async () => {
+		expect(await rejectionStatusOf('src/missing.ts')).toBe(404);
+	});
+
+	it('refuses a path that escapes the project root', async () => {
+		expect(await rejectionStatusOf('../outside')).toBe(403);
 	});
 });

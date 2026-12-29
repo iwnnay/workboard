@@ -5,6 +5,7 @@
 	import type { EntryKind } from '$lib/server/ide-files';
 	import { countFilesWithin, nameOf, parentOf, type ExplorerRow } from './explorer-tree';
 	import type { ExplorerStore } from './explorer-store.svelte';
+	import { ideApi } from '$lib/ide-api';
 	import { displayStateOf } from './git-display';
 
 	let {
@@ -194,6 +195,12 @@
 		});
 	};
 
+	const openLocation = (path: string) => {
+		void ideApi.openLocation(store.projectId, path).catch((caught: unknown) => {
+			actionError = `opening "${path || 'the project folder'}" in the file manager: ${messageOf(caught)}`;
+		});
+	};
+
 	const menuItems = (path: string | null): (ContextMenuItem | 'divider')[] => {
 		const row = rowOf(path);
 		const editable = !!row && !row.missing;
@@ -224,6 +231,12 @@
 				label: 'Copy absolute path',
 				disabled: !row,
 				action: () => (row ? copyText(absolutePathOf(row.path)) : undefined)
+			},
+			'divider',
+			{
+				label: 'Open location',
+				disabled: !!row?.missing,
+				action: () => openLocation(row?.path ?? '')
 			}
 		];
 	};

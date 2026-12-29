@@ -6,6 +6,9 @@
 	import { untrack, onMount, tick } from 'svelte';
 	import { SvelteSet, SvelteMap } from 'svelte/reactivity';
 	import { goto, invalidate } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import ContextMenu, { type ContextMenuItem } from '$lib/components/ContextMenu.svelte';
+	import { ideApi } from '$lib/ide-api';
 	import FileEditor from '$lib/components/FileEditor.svelte';
 	import SplitResizer from '$lib/components/SplitResizer.svelte';
 	import CommitModal from '$lib/components/CommitModal.svelte';
@@ -681,6 +684,69 @@
 		pathCopiedTimer = setTimeout(() => (pathCopied = false), 1200);
 	}
 
+	type PathMenu = { x: number; y: number; file: DiffFile };
+
+	let pathMenu = $state<PathMenu | null>(null);
+	let pathActionError = $state('');
+
+	const messageOf = (caught: unknown): string =>
+		caught instanceof Error ? caught.message : String(caught);
+
+	const parentFolderOf = (path: string): string =>
+		path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+
+	const firstChangedLineOf = (file: DiffFile): number | null => {
+		const lines = file.hunks.flatMap((hunk) => hunk.lines);
+		const added = lines.find((line) => line.type === 'add' && line.newNum !== null);
+		return added?.newNum ?? lines.find((line) => line.newNum !== null)?.newNum ?? null;
+	};
+
+	const openInIde = (file: DiffFile) => {
+		const line = firstChangedLineOf(file);
+		const lineQuery: Record<string, string> = line === null ? {} : { line: String(line) };
+		const query = new URLSearchParams({ projectId: data.projectId, path: file.path, ...lineQuery });
+		if (editorDirty && !confirm(`Discard unsaved changes to ${activeFile?.path}?`)) {
+			return;
+		}
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(`${resolve('/ide')}?${query}`);
+	};
+
+	const openFileLocation = (file: DiffFile) => {
+		const target = file.isDeleted ? parentFolderOf(file.path) : file.path;
+		pathActionError = '';
+		void ideApi.openLocation(data.projectId, target).catch((caught: unknown) => {
+			pathActionError = `opening "${target || 'the project folder'}" in the file manager: ${messageOf(caught)}`;
+		});
+	};
+
+	const copyPathOf = (path: string) => {
+		pathActionError = '';
+		void navigator.clipboard.writeText(path).catch((caught: unknown) => {
+			pathActionError = `copying "${path}" to the clipboard: ${messageOf(caught)}`;
+		});
+	};
+
+	const pathMenuItems = (file: DiffFile): (ContextMenuItem | 'divider')[] => [
+		{
+			label: 'Open in IDE',
+			disabled: file.isDeleted,
+			action: () => openInIde(file)
+		},
+		{
+			label: file.isDeleted ? 'Open containing folder' : 'Open location',
+			action: () => openFileLocation(file)
+		},
+		'divider',
+		{ label: 'Copy path', action: () => copyPathOf(file.path) }
+	];
+
+	const openPathMenu = (event: MouseEvent, file: DiffFile) => {
+		event.preventDefault();
+		event.stopPropagation();
+		pathMenu = { x: event.clientX, y: event.clientY, file };
+	};
+
 	// ── Stage file (git add) ──────────────────────────────────
 
 	let stageState = $state<'idle' | 'pending' | 'staged' | 'error'>('idle');
@@ -780,6 +846,15 @@
 	</div>
 {/if}
 
+{#if pathMenu}
+	<ContextMenu
+		x={pathMenu.x}
+		y={pathMenu.y}
+		items={pathMenuItems(pathMenu.file)}
+		onClose={() => (pathMenu = null)}
+	/>
+{/if}
+
 {#if codeSearchQuery !== null}
 	<CodeSearchModal
 		projectId={data.projectId}
@@ -798,6 +873,7 @@
 		tabindex="0"
 		onclick={() => selectFile(file.path)}
 		onkeydown={(e) => e.key === 'Enter' && selectFile(file.path)}
+		oncontextmenu={(event) => openPathMenu(event, file)}
 		title={file.path}
 	>
 		<span class="file-name">
@@ -1027,6 +1103,16 @@
 		<!-- Right: diff view -->
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<main class="diff-panel" class:editing onmouseup={handleDiffMouseUp}>
+			{#if pathActionError}
+				<div class="path-action-error" role="alert">
+					<span>{pathActionError}</span>
+					<button
+						class="path-action-dismiss"
+						aria-label="Dismiss error"
+						onclick={() => (pathActionError = '')}>×</button
+					>
+				</div>
+			{/if}
 			{#if !activeFile}
 				<div class="diff-empty">
 					{#if viewingLive && selectedPath}
@@ -1041,7 +1127,11 @@
 				<div class="diff-file">
 					<div class="diff-file-header">
 						<span class="diff-file-title">
-							<span class="diff-file-path">
+							<!-- svelte-ignore a11y_no_static_element_interactions -->
+							<span
+								class="diff-file-path"
+								oncontextmenu={(event) => activeFile && openPathMenu(event, activeFile)}
+							>
 								{#if fileDir(activeFile.path)}
 									<span class="diff-file-dir">{fileDir(activeFile.path)}/</span>
 								{/if}
@@ -1613,6 +1703,27 @@
 
 	.copy-path-btn.copied {
 		color: var(--diff-add-strong);
+	}
+
+	.path-action-error {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		padding: 0.375rem 1rem;
+		background: var(--warning-bg);
+		border-bottom: 1px solid var(--warning-border);
+		color: var(--warning);
+		font-size: 0.75rem;
+	}
+
+	.path-action-error span {
+		margin-right: auto;
+	}
+
+	.path-action-dismiss {
+		color: var(--warning);
+		font-size: 0.9rem;
+		line-height: 1;
 	}
 
 	.diff-file-path {

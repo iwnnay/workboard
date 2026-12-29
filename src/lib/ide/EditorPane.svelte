@@ -3,7 +3,10 @@
 	import CodeEditor from '$lib/components/code-editor/CodeEditor.svelte';
 	import SaveConflictBar from '$lib/components/SaveConflictBar.svelte';
 	import ContextMenu, { type ContextMenuItem } from '$lib/components/ContextMenu.svelte';
+	import SplitResizer from '$lib/components/SplitResizer.svelte';
 	import TabBar, { type TabInfo } from './TabBar.svelte';
+	import MarkdownPreview from './MarkdownPreview.svelte';
+	import { isMarkdownPath } from './markdown-render';
 	import type { IdeWorkspace, TabCloseScope } from './ide-workspace.svelte';
 	import type {
 		CodeEditorCallbacks,
@@ -29,10 +32,21 @@
 	} = $props();
 
 	type TabMenu = { path: string; x: number; y: number };
+	type MarkdownView = 'source' | 'preview' | 'split';
 
 	const unsavedListLimit = 10;
+	const minimumSplitSide = 160;
+	const markdownViewChoices: { view: MarkdownView; label: string }[] = [
+		{ view: 'source', label: 'Code' },
+		{ view: 'preview', label: 'Preview' },
+		{ view: 'split', label: 'Split' }
+	];
 
 	let tabMenu = $state<TabMenu | null>(null);
+	let markdownViews = $state<Record<string, MarkdownView>>({});
+	let hostWidth = $state(0);
+	let splitWidth = $state(0);
+	let resizingSplit = $state(false);
 
 	const pane = $derived(workspace.paneById(paneId));
 	const activeFile = $derived(pane?.active ? (workspace.files.get(pane.active) ?? null) : null);
@@ -47,12 +61,38 @@
 				}
 			: null
 	);
+	const markdownView = $derived<MarkdownView | null>(
+		activeFile && isMarkdownPath(activeFile.path)
+			? (markdownViews[activeFile.path] ?? 'source')
+			: null
+	);
+	const preview = $derived.by(() => {
+		const revision = workspace.textRevision;
+		const showsPreview = markdownView === 'preview' || markdownView === 'split';
+		if (!editorFile || !showsPreview) {
+			return null;
+		}
+		return { revision, text: workspace.textOf(editorFile.filePath) ?? editorFile.doc };
+	});
+	const codeWidth = $derived(
+		Math.max(minimumSplitSide, Math.min(splitWidth, hostWidth - minimumSplitSide))
+	);
 	const tabs = $derived<TabInfo[]>(
 		(pane?.tabs ?? []).map((path) => {
 			const file = workspace.files.get(path);
 			return { path, dirty: file?.dirty ?? false, deleted: file?.diskState === 'deleted' };
 		})
 	);
+
+	const chooseMarkdownView = (path: string, view: MarkdownView) => {
+		markdownViews[path] = view;
+		if (view === 'split' && splitWidth === 0) {
+			splitWidth = Math.round(hostWidth / 2);
+		}
+		if (view !== 'preview') {
+			workspace.focusEditor(paneId);
+		}
+	};
 
 	const closeTab = (path: string, force: boolean) => {
 		const file = workspace.files.get(path);
@@ -170,6 +210,19 @@
 				<span class="file-flag deleted">deleted on disk</span>
 			{/if}
 			<span class="file-status">{activeFile.saving ? 'saving…' : activeFile.status}</span>
+			{#if markdownView}
+				<div class="view-switch" role="group" aria-label="Markdown view">
+					{#each markdownViewChoices as choice (choice.view)}
+						<button
+							class="view-btn"
+							class:active={markdownView === choice.view}
+							aria-pressed={markdownView === choice.view}
+							onclick={() => chooseMarkdownView(activeFile.path, choice.view)}
+							>{choice.label}</button
+						>
+					{/each}
+				</div>
+			{/if}
 		</div>
 		{#if activeFile.diskState === 'changed'}
 			<div class="disk-bar" role="alert">
@@ -204,13 +257,42 @@
 		<div class="pane-note">Loading {activeFile.path}…</div>
 	{/if}
 
-	<div class="editor-host" class:hidden={!editorFile}>
-		<CodeEditor
-			file={editorFile}
-			reveal={pane?.reveal ?? null}
-			{callbacks}
-			onReady={registerController}
-		/>
+	<div
+		class="editor-host"
+		class:hidden={!editorFile}
+		class:resizing={resizingSplit}
+		bind:clientWidth={hostWidth}
+	>
+		<div
+			class="code-host"
+			class:hidden={markdownView === 'preview'}
+			class:sized={markdownView === 'split'}
+			style:flex-basis={markdownView === 'split' ? `${codeWidth}px` : null}
+		>
+			<CodeEditor
+				file={editorFile}
+				reveal={pane?.reveal ?? null}
+				{callbacks}
+				onReady={registerController}
+			/>
+		</div>
+		{#if markdownView === 'split'}
+			<SplitResizer
+				orientation="columns"
+				bind:value={splitWidth}
+				bind:dragging={resizingSplit}
+				minimum={minimumSplitSide}
+				maximum={Math.max(minimumSplitSide, hostWidth - minimumSplitSide)}
+				label="Resize markdown preview"
+			/>
+		{/if}
+		{#if activeFile && preview}
+			<MarkdownPreview
+				source={preview.text}
+				path={activeFile.path}
+				onOpenFile={(path) => void workspace.openFile(path, { paneId })}
+			/>
+		{/if}
 	</div>
 </section>
 
@@ -319,10 +401,56 @@
 		flex: 1;
 		min-height: 0;
 		display: flex;
+		flex-direction: row;
+	}
+
+	.editor-host.resizing {
+		user-select: none;
+	}
+
+	.code-host {
+		flex: 1 1 0;
+		min-width: 0;
+		min-height: 0;
+		display: flex;
 		flex-direction: column;
 	}
 
-	.editor-host.hidden {
+	.code-host.sized {
+		flex-grow: 0;
+		flex-shrink: 0;
+	}
+
+	.editor-host.hidden,
+	.code-host.hidden {
 		display: none;
+	}
+
+	.view-switch {
+		display: flex;
+		flex-shrink: 0;
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		overflow: hidden;
+	}
+
+	.view-btn {
+		padding: 0.05rem 0.5rem;
+		color: var(--text-dim);
+		font-size: 0.7rem;
+	}
+
+	.view-btn + .view-btn {
+		border-left: 1px solid var(--border);
+	}
+
+	.view-btn:hover {
+		background: var(--surface-2);
+		color: var(--text);
+	}
+
+	.view-btn.active {
+		background: var(--accent-bg);
+		color: var(--accent);
 	}
 </style>
